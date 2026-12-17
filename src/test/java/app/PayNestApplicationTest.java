@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Scanner;
@@ -14,13 +15,27 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
+import config.RiskConfig;
+import config.RoutingConfig;
 import domain.Customer;
 import domain.Order;
 import domain.Product;
+import domain.Transaction;
+import history.InMemoryTxnHistory;
 import payment.CardPayment;
 import payment.CashOnDelivery;
 import payment.EftPayment;
 import payment.PaymentMethod;
+import providers.PaymentProvider;
+import risk.BasicRiskEvaluator;
+import routing.DecisionLogger;
+import routing.DefaultRoutingEngine;
+import rules.BankSupportRule;
+import rules.ConfiguredProviderRule;
+import rules.FallbackRule;
+import rules.RoutingRule;
+import service.PaymentProcessor;
+import service.RoutedPaymentProcessor;
 
 class PayNestApplicationTest {
 
@@ -61,6 +76,97 @@ class PayNestApplicationTest {
         assertTrue(output.toString().contains("Payment failed via DECLINED"));
         assertTrue(output.toString().contains("Payment successful via TEST"));
         assertTrue(output.toString().contains("PAYNEST RECEIPT"));
+    }
+
+    @Test
+    void doesNotRetryAfterProviderProcessedAnAttemptThatThePaymentMethodDeclined() {
+        AtomicInteger declineCalls = new AtomicInteger();
+        AtomicInteger retryCalls = new AtomicInteger();
+        PaymentMethod decliningMethod = new PaymentMethod() {
+            @Override
+            public boolean processPayment(BigDecimal amount) {
+                declineCalls.incrementAndGet();
+                return false;
+            }
+
+            @Override
+            public String getPaymentType() {
+                return "DECLINED";
+            }
+        };
+        PaymentMethod retryMethod = new PaymentMethod() {
+            @Override
+            public boolean processPayment(BigDecimal amount) {
+                retryCalls.incrementAndGet();
+                return true;
+            }
+
+            @Override
+            public String getPaymentType() {
+                return "RETRY";
+            }
+        };
+        RoutingConfig routingConfig = new RoutingConfig();
+        AtomicInteger providerCalls = new AtomicInteger();
+        List<RoutingRule> rules = new java.util.ArrayList<>();
+        rules.add(new BankSupportRule(1, routingConfig));
+        routingConfig.getProviderRoutingPolicies().stream()
+                .map(ConfiguredProviderRule::new)
+                .forEach(rules::add);
+        rules.add(new FallbackRule(99));
+        PaymentProvider provider = new PaymentProvider() {
+            @Override
+            public String getProviderId() {
+                return RoutingConfig.PROVIDER_A;
+            }
+
+            @Override
+            public boolean process(Transaction transaction) {
+                providerCalls.incrementAndGet();
+                return true;
+            }
+
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+        };
+        DefaultRoutingEngine routingEngine = new DefaultRoutingEngine(
+                rules, List.of(provider), routingConfig, new DecisionLogger());
+        RoutedPaymentProcessor routedProcessor = new RoutedPaymentProcessor(
+                new BasicRiskEvaluator(
+                        new InMemoryTxnHistory(), new RiskConfig(3, Duration.ofMinutes(2))),
+                routingEngine,
+                new PaymentProcessor());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        runRoutedCheckout(
+                "1\n2\n",
+                createOrder(),
+                List.of(decliningMethod, retryMethod),
+                routedProcessor,
+                "FNB",
+                output);
+
+        String checkout = output.toString();
+        assertEquals(1, declineCalls.get());
+        assertEquals(1, providerCalls.get());
+        assertEquals(0, retryCalls.get());
+        assertEquals(1, checkout.split("Choose a payment method:", -1).length - 1);
+        assertTrue(checkout.contains("Do not retry automatically"));
+        assertTrue(checkout.contains("risk=LOW"));
+        assertTrue(checkout.contains("providerProcessing=PROCESSED"));
+        assertTrue(checkout.contains("paymentMethodOutcome=DECLINED"));
+        assertTrue(checkout.contains("attemptOutcome=INDETERMINATE"));
+        String paymentAuditLine = checkout.lines()
+                .filter(line -> line.startsWith("[PAYMENT AUDIT]"))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(paymentAuditLine.contains("transactionReference=TXN-"));
+        assertTrue(paymentAuditLine.contains("routeReason="));
+        assertTrue(paymentAuditLine.contains("checkedRuleIds="));
+        assertTrue(paymentAuditLine.contains("fallback=false"));
+        assertFalse(checkout.contains("PAYNEST RECEIPT"));
     }
 
     // Test to ensure that an invalid selection is rejected and the customer can cancel the checkout process.
@@ -153,6 +259,24 @@ class PayNestApplicationTest {
                 PrintStream capturedOut = new PrintStream(output, true, StandardCharsets.UTF_8)) {
             System.setOut(capturedOut);
             PayNestApplication.runCheckout(input, order, methods);
+        } finally {
+            System.setOut(originalOut);
+        }
+    }
+
+    private void runRoutedCheckout(
+            String selections,
+            Order order,
+            List<PaymentMethod> methods,
+            RoutedPaymentProcessor routedProcessor,
+            String bank,
+            ByteArrayOutputStream output) {
+        PrintStream originalOut = System.out;
+        try (Scanner input = new Scanner(
+                new ByteArrayInputStream(selections.getBytes(StandardCharsets.UTF_8)));
+                PrintStream capturedOut = new PrintStream(output, true, StandardCharsets.UTF_8)) {
+            System.setOut(capturedOut);
+            PayNestApplication.runCheckout(input, order, methods, routedProcessor, bank);
         } finally {
             System.setOut(originalOut);
         }

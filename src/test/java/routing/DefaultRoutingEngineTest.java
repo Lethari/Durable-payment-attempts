@@ -28,6 +28,7 @@ import rules.RoutingRule;
 class DefaultRoutingEngineTest {
 
     @Test
+    @SuppressWarnings("deprecation")
     void selectsProviderAForLowAmountFnbTransaction() {
         RoutingConfig config = new RoutingConfig();
         List<PaymentProvider> providers = List.of(new ProviderA(), new ProviderB());
@@ -39,8 +40,9 @@ class DefaultRoutingEngineTest {
         assertFalse(decision.isFallbackUsed());
         assertEquals(
                 List.of("BANK_SUPPORT", "LOW_AMOUNT_PROVIDER_A", "PROVIDER_AVAILABILITY"),
-                decision.getAppliedRules());
+                decision.getCheckedRuleIds());
         assertEquals("TXN-001", decision.getTransactionReference());
+        assertEquals(decision.getCheckedRuleIds(), decision.getAppliedRules());
     }
 
     @Test
@@ -109,7 +111,7 @@ class DefaultRoutingEngineTest {
         assertTrue(decision.getReason().contains("A_FIRST selected PROVIDER_B"));
         assertEquals(
                 List.of("BANK_SUPPORT", "A_FIRST", "PROVIDER_AVAILABILITY"),
-                decision.getAppliedRules());
+                decision.getCheckedRuleIds());
     }
 
     @Test
@@ -134,7 +136,73 @@ class DefaultRoutingEngineTest {
                 "PROVIDER_AVAILABILITY",
                 "HIGH_AMOUNT_PROVIDER_B",
                 "FALLBACK",
-                "PROVIDER_AVAILABILITY"), decision.getAppliedRules());
+                "PROVIDER_AVAILABILITY"), decision.getCheckedRuleIds());
+    }
+
+    @Test
+    void fallbackPolicyAppliesOnlyWhenNoPrimaryProviderQualified() {
+        FallbackRule fallbackRule = new FallbackRule(99);
+
+        assertTrue(fallbackRule.matchesFallback(
+                transaction("TXN-FALLBACK-POLICY", "500.00", "FNB"),
+                RoutingRule.PrimaryRoutingOutcome.NO_PRIMARY_PROVIDER_QUALIFIED));
+        assertFalse(fallbackRule.matchesFallback(
+                transaction("TXN-PRIMARY-QUALIFIED", "500.00", "FNB"),
+                RoutingRule.PrimaryRoutingOutcome.PRIMARY_PROVIDER_QUALIFIED));
+    }
+
+    @Test
+    void recordsWhyFallbackCandidatesWereRejectedWhenNoneQualifies() {
+        RoutingConfig config = new RoutingConfig();
+        config.getSupportedBanks().get(RoutingConfig.PROVIDER_B).add("FNB");
+        ProviderA providerA = new ProviderA();
+        providerA.setAvailable(false);
+        ProviderB providerB = new ProviderB();
+        DefaultRoutingEngine engine = engine(
+                config, List.of(providerA, providerB), standardRules(config));
+
+        RouteDecision decision = engine.route(transaction("TXN-NO-FALLBACK", "500.00", "FNB"));
+
+        assertNull(decision.getSelectedProvider());
+        assertTrue(decision.getReason().contains("PROVIDER_A was already considered as a primary provider"));
+        assertTrue(decision.getReason().contains("PROVIDER_B is unavailable"));
+    }
+
+    @Test
+    void rejectsFallbackProviderThatDoesNotSupportTransactionAmount() {
+        RoutingConfig config = new RoutingConfig();
+        config.getSupportedBanks().get(RoutingConfig.PROVIDER_B).add("FNB");
+        ProviderA providerA = new ProviderA();
+        providerA.setAvailable(false);
+        PaymentProvider amountLimitedProvider = new PaymentProvider() {
+            @Override
+            public String getProviderId() {
+                return RoutingConfig.PROVIDER_B;
+            }
+
+            @Override
+            public boolean process(Transaction transaction) {
+                return true;
+            }
+
+            @Override
+            public boolean supportsAmount(BigDecimal amount) {
+                return false;
+            }
+
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+        };
+        DefaultRoutingEngine engine = engine(
+                config, List.of(providerA, amountLimitedProvider), standardRules(config));
+
+        RouteDecision decision = engine.route(transaction("TXN-AMOUNT-UNSUPPORTED", "500.00", "FNB"));
+
+        assertNull(decision.getSelectedProvider());
+        assertFalse(decision.isFallbackUsed());
+        assertTrue(decision.getReason().contains("PROVIDER_B does not support amount 500.00"));
     }
 
     @Test
@@ -151,7 +219,7 @@ class DefaultRoutingEngineTest {
         assertNull(decision.getSelectedProvider());
         assertFalse(decision.isFallbackUsed());
         assertTrue(decision.getReason().contains("Unsupported bank: NEW_BANK"));
-        assertEquals(List.of("BANK_SUPPORT"), decision.getAppliedRules());
+        assertEquals(List.of("BANK_SUPPORT"), decision.getCheckedRuleIds());
     }
 
     @Test
@@ -167,7 +235,7 @@ class DefaultRoutingEngineTest {
         assertNull(decision.getSelectedProvider());
         assertFalse(decision.isFallbackUsed());
         assertTrue(decision.getReason().contains("Unsupported bank"));
-        assertEquals(List.of("BANK_SUPPORT"), decision.getAppliedRules());
+        assertEquals(List.of("BANK_SUPPORT"), decision.getCheckedRuleIds());
     }
 
     @Test
@@ -208,7 +276,7 @@ class DefaultRoutingEngineTest {
                 "LOW_AMOUNT_PROVIDER_A",
                 "HIGH_AMOUNT_PROVIDER_B",
                 "FALLBACK",
-                "PROVIDER_AVAILABILITY"), decision.getAppliedRules());
+                "PROVIDER_AVAILABILITY"), decision.getCheckedRuleIds());
     }
 
     private static DefaultRoutingEngine engine(

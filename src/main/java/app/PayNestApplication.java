@@ -27,6 +27,7 @@ import rules.ConfiguredProviderRule;
 import rules.FallbackRule;
 import rules.RoutingRule;
 import service.OrderService;
+import service.PaymentAttemptResult;
 import service.PaymentMethodFactory;
 import service.PaymentProcessor;
 import service.ProductCatalog;
@@ -111,9 +112,11 @@ public class PayNestApplication {
                 return;
             }
 
-            boolean paymentSucceeded;
+            PaymentAttemptResult attemptResult;
             if (routedPaymentProcessor == null) {
-                paymentSucceeded = paymentProcessor.processPayment(paymentMethod, orderTotal);
+                attemptResult = paymentProcessor.processPayment(paymentMethod, orderTotal)
+                        ? PaymentAttemptResult.SUCCEEDED
+                        : PaymentAttemptResult.DECLINED;
             } else {
                 Transaction transaction = new Transaction(
                         "TXN-" + UUID.randomUUID(),
@@ -121,10 +124,17 @@ public class PayNestApplication {
                         bankIdentifier,
                         String.valueOf(order.getCustomer().getId()),
                         Instant.now());
-                paymentSucceeded = routedPaymentProcessor.process(transaction, paymentMethod);
+                attemptResult = routedPaymentProcessor.process(transaction, paymentMethod);
+                if (attemptResult == PaymentAttemptResult.INDETERMINATE) {
+                    System.out.println("The provider processed transaction "
+                            + transaction.getTransactionReference()
+                            + " but the payment method declined. Do not retry automatically; "
+                            + "verify the transaction status first.");
+                    return;
+                }
             }
 
-            if (paymentSucceeded) {
+            if (attemptResult == PaymentAttemptResult.SUCCEEDED) {
                 System.out.println("\nCheckout complete. Printing receipt...\n");
                 printer.print(order);
                 return;

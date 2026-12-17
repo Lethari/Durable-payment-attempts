@@ -13,28 +13,28 @@ public class RouteDecision {
 
     private final PaymentProvider selectedProvider;
     private final String reason;
-    private final List<String> appliedRules;
+    private final List<String> checkedRuleIds;
     private final boolean fallbackUsed;
     private final String transactionReference;
 
     public RouteDecision(
             PaymentProvider selectedProvider,
             String reason,
-            List<String> appliedRules,
+            List<String> checkedRuleIds,
             boolean fallbackUsed) {
-        this(selectedProvider, reason, appliedRules, fallbackUsed, null);
+        this(selectedProvider, reason, checkedRuleIds, fallbackUsed, null);
     }
 
     public RouteDecision(
             PaymentProvider selectedProvider,
             String reason,
-            List<String> appliedRules,
+            List<String> checkedRuleIds,
             boolean fallbackUsed,
             String transactionReference) {
         this.selectedProvider = selectedProvider;
         this.reason = reason;
-        this.appliedRules = appliedRules != null
-                ? new ArrayList<>(appliedRules)
+        this.checkedRuleIds = checkedRuleIds != null
+                ? new ArrayList<>(checkedRuleIds)
                 : new ArrayList<>();
         this.fallbackUsed = fallbackUsed;
         this.transactionReference = transactionReference;
@@ -48,8 +48,16 @@ public class RouteDecision {
         return reason;
     }
 
+    public List<String> getCheckedRuleIds() {
+        return Collections.unmodifiableList(checkedRuleIds);
+    }
+
+    /**
+     * @deprecated Use {@link #getCheckedRuleIds()}; the list includes non-matching rules that were checked.
+     */
+    @Deprecated
     public List<String> getAppliedRules() {
-        return Collections.unmodifiableList(appliedRules);
+        return getCheckedRuleIds();
     }
 
     public boolean isFallbackUsed() {

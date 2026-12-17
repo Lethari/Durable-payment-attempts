@@ -18,6 +18,11 @@ public interface RoutingRule {
         FALLBACK
     }
 
+    enum PrimaryRoutingOutcome {
+        PRIMARY_PROVIDER_QUALIFIED,
+        NO_PRIMARY_PROVIDER_QUALIFIED
+    }
+
     /**
      * @param transaction the transaction being routed
      * @return true if this rule applies to the transaction
@@ -25,6 +30,13 @@ public interface RoutingRule {
     boolean matches(Transaction transaction);
 
     default boolean matches(Transaction transaction, List<PaymentProvider> providers) {
+        return matches(transaction);
+    }
+
+    /**
+     * Evaluates fallback-specific policy using the result of primary routing.
+     */
+    default boolean matchesFallback(Transaction transaction, PrimaryRoutingOutcome primaryRoutingOutcome) {
         return matches(transaction);
     }
 

@@ -69,7 +69,7 @@ TOTAL: R17,300.00
 
 `PaymentMethod` defines the common payment contract, including processing an amount, identifying the rail, and reporting whether it is available for that amount. `AbstractPaymentMethod` centralizes positive-amount validation. `CardPayment`, `EftPayment`, `WalletPayment`, and `CashOnDelivery` extend it with rail-specific behavior. The demo wallet starts with a configured balance of R20,000.00, declines payments above that balance, and deducts successful payments. Cash on Delivery retains its own order-total limit. `PaymentProcessor` checks availability and processes payments through the common contract, while `Order` remains responsible for calculating the order total.
 
-This keeps rail-specific behavior out of order arithmetic. Adding a payment rail requires extending `AbstractPaymentMethod` with its rail-specific behavior and wiring it into the composition root (`PaymentMethodFactory`), rather than changing `Order`.
+This keeps rail-specific behavior out of order arithmetic. Adding a payment rail will require extending `AbstractPaymentMethod` with its rail-specific behavior and wiring it into the composition root (`PaymentMethodFactory`), rather than changing `Order`.
 
 `RandFormatter` keeps Rand amounts consistent across the order, payment rails, processor, and receipt.
 
@@ -110,21 +110,25 @@ Routing proceeds in phases:
 
 1. `BANK_SUPPORT` rejects unsupported banks immediately; fallback is never considered for them.
 2. Provider-selection rules are considered by ascending priority. If priorities tie, rule IDs sort alphabetically. Each checked rule is recorded, including rules that do not match. The first configured, bank-supporting, available provider wins.
-3. If no primary provider qualifies, matching fallback rules are evaluated by priority. A fallback provider is chosen from `RoutingConfig.providerPriority`; `fallbackUsed` is true only when one is selected.
+3. If no primary provider qualifies, fallback rules are evaluated by priority with the primary-routing result as context. `FallbackRule` applies only when no primary provider qualified. A fallback provider is chosen from `RoutingConfig.providerPriority`; `fallbackUsed` is true only when one is selected. If none qualifies, the decision reason lists each candidate and why it was rejected.
 
-`RoutingConfig.providerRoutingPolicies` defines each provider-selection rule's ID, priority, provider, and inclusive/exclusive amount bounds. The defaults route amounts up to and including R1,000.00 to Provider A and amounts above that to Provider B; adding a new policy does not require adding a fixed amount category or changing a rule class. Bank support is checked against the configured bank list intersected with the providers actually supplied to the engine.
+`RoutingConfig.providerRoutingPolicies` defines each provider-selection rule's ID, priority, provider, and inclusive/exclusive amount bounds. The defaults route amounts up to and including R1,000.00 to Provider A and amounts above that to Provider B; adding a new policy does not require adding a fixed amount category or changing a rule class. Bank support is checked against the configured bank list intersected with the providers supplied to the engine.
 
-Two reproducible default-configuration traces (the demo enables Provider B) are:
+Two reproducible default-configuration traces (the demo enables Provider B) as below. Timestamps are UTC; run each trace with a fresh history for `CUST-101` so the stated risk result is deterministic:
 
 ```text
-Input: reference=TXN-README-001, amount=R800.00, bank=FNB, customer=CUST-101
+Input: reference=TXN-README-001, timestamp=2026-12-10T10:00:00Z, amount=R800.00, bank=FNB, customer=CUST-101
+Prior attempts for CUST-101 in the previous 2 minutes: 0 (frequency limit: 3)
+Expected risk: LOW (amount is at most R1,000.00; frequency limit not reached)
 Provider availability: Provider A=available, Provider B=available
 Rules checked: BANK_SUPPORT (supported); LOW_AMOUNT_PROVIDER_A (matched); PROVIDER_AVAILABILITY
 Reason: LOW_AMOUNT_PROVIDER_A selected PROVIDER_A (priority 2); bank support and availability checks passed.
 Selected provider: PROVIDER_A
 Fallback used: false
 
-Input: reference=TXN-README-002, amount=R500.00, bank=CAPITEC, customer=CUST-101
+Input: reference=TXN-README-002, timestamp=2026-12-10T10:00:00Z, amount=R500.00, bank=CAPITEC, customer=CUST-101
+Prior attempts for CUST-101 in the previous 2 minutes: 0 (frequency limit: 3)
+Expected risk: LOW (amount is at most R1,000.00; frequency limit not reached)
 Provider availability: Provider A=available, Provider B=available
 Rules checked: BANK_SUPPORT (supported); LOW_AMOUNT_PROVIDER_A (matched, but Provider A does not support CAPITEC); HIGH_AMOUNT_PROVIDER_B (not matched); FALLBACK (matched); PROVIDER_AVAILABILITY
 Reason: No primary provider qualified: PROVIDER_A does not support bank CAPITEC. Fallback rule FALLBACK selected PROVIDER_B using configured provider priority.
@@ -132,9 +136,9 @@ Selected provider: PROVIDER_B
 Fallback used: true
 ```
 
-The decision logger emits the transaction reference, selected provider, reason, ordered rule trace, and fallback flag for each route decision. An R2,500 CAPITEC attempt selects Provider B when available; if Provider B is unavailable, no provider can handle that bank under the default configuration, so the attempt is not processed.
+The decision logger emits the transaction reference, selected provider, reason, ordered `checkedRuleIds` trace, and fallback flag for each route decision. The trace includes checked rules even when their conditions did not match. The paired payment-audit entry uses the same reference and includes the risk label, provider-processing status (`NOT_ATTEMPTED`, `NOT_PROCESSED`, or `PROCESSED`), payment-method outcome, final attempt outcome, route reason, checked rules, and fallback flag. Each provider's successful `process` result means the provider has processed that attempt, not merely selected or reserved it. If the payment method declines, the result is indeterminate: checkout stops and does not automatically retry; verify the attempt using its transaction reference before starting another payment. A provider failure means it did not process the attempt, so checkout may offer another payment method.
 
-`RiskConfig` controls LOW/MEDIUM/HIGH amount limits and the transaction-frequency window and count. Frequency is evaluated per customer before the current attempt is added to history. The demo enables Provider B explicitly; provider availability can be toggled to exercise fallback and no-route outcomes. Production code should obtain the bank identifier and provider availability from its payment instruction and operations configuration rather than the demo values.
+`RiskConfig` controls LOW/MEDIUM/HIGH amount limits and the transaction-frequency window and count. By default, amounts through R1,000.00 are LOW, amounts above R1,000.00 to R10,000.00 are MEDIUM, and larger amounts are HIGH. Three transactions for one customer within two minutes result in HIGH risk. Frequency is evaluated per customer before the current attempt is added to history; attempts are recorded regardless of their eventual payment outcome. The demo enables Provider B explicitly; provider availability can be toggled to exercise fallback and no-route outcomes. Production code should obtain the bank identifier and provider availability from its payment instruction and operations configuration rather than the demo values.
 
 ## Project structure
 
@@ -218,7 +222,7 @@ unified-payment-system/
 ## Tests
 
 The JUnit tests cover checkout and payment behavior, transaction validation, configurable risk tiers and velocity, routing priority including alphabetical tie-breaking, amount boundaries, provider availability fallback, complete rule traces, and that checkout processing stops when no provider is eligible.
-64 tests, 0 failures, 0 errors, 0 skipped.
+69 tests, 0 failures, 0 errors, 0 skipped.
 
 ### Windows
 

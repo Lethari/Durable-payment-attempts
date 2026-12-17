@@ -23,7 +23,7 @@ public class DecisionLogger {
                                     : decision.getTransactionReference())
                             + " provider=" + providerId
                             + " reason=" + decision.getReason()
-                            + " appliedRules=" + decision.getAppliedRules()
+                            + " checkedRuleIds=" + decision.getCheckedRuleIds()
                             + " fallback=" + decision.isFallbackUsed()
         );
     }

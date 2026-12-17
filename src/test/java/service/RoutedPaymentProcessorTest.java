@@ -7,8 +7,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import config.RiskConfig;
@@ -16,13 +14,14 @@ import config.RoutingConfig;
 import domain.Transaction;
 import history.InMemoryTxnHistory;
 import payment.PaymentMethod;
+import providers.PaymentProvider;
 import providers.ProviderA;
 import providers.ProviderB;
 import risk.BasicRiskEvaluator;
 import routing.DecisionLogger;
 import routing.DefaultRoutingEngine;
-import rules.ConfiguredProviderRule;
 import rules.BankSupportRule;
+import rules.ConfiguredProviderRule;
 import rules.FallbackRule;
 import rules.RoutingRule;
 
@@ -52,7 +51,7 @@ class RoutedPaymentProcessorTest {
                 "CUST-ROUTED",
                 Instant.parse("2026-12-03T12:00:00Z"));
 
-        assertTrue(processor.process(transaction, method));
+        assertEquals(PaymentAttemptResult.SUCCEEDED, processor.process(transaction, method));
         assertEquals(1, paymentCalls.get());
         assertEquals(1, history.findRecentTransactions(
                 "CUST-ROUTED",
@@ -76,7 +75,7 @@ class RoutedPaymentProcessorTest {
                 routingEngine,
                 new PaymentProcessor());
 
-        assertFalse(processor.process(
+        assertEquals(PaymentAttemptResult.DECLINED, processor.process(
                 new Transaction(
                         "TXN-ROUTED-2",
                         new BigDecimal("500.00"),
@@ -85,6 +84,53 @@ class RoutedPaymentProcessorTest {
                         Instant.now()),
                 paymentMethod(paymentCalls, true)));
         assertEquals(0, paymentCalls.get());
+        }
+
+        @Test
+        void providerSuccessAndPaymentMethodDeclineProducesTerminalIndeterminateResult() {
+                RoutingConfig routingConfig = new RoutingConfig();
+                AtomicInteger providerCalls = new AtomicInteger();
+                PaymentProvider provider = new PaymentProvider() {
+                        @Override
+                        public String getProviderId() {
+                                return RoutingConfig.PROVIDER_A;
+                        }
+
+                        @Override
+                        public boolean process(Transaction transaction) {
+                                providerCalls.incrementAndGet();
+                                return true;
+                        }
+
+                        @Override
+                        public boolean isAvailable() {
+                                return true;
+                        }
+                };
+                DefaultRoutingEngine routingEngine = new DefaultRoutingEngine(
+                        configuredRules(routingConfig),
+                        List.of(provider),
+                        routingConfig,
+                        new DecisionLogger());
+                RoutedPaymentProcessor processor = new RoutedPaymentProcessor(
+                        new BasicRiskEvaluator(
+                                new InMemoryTxnHistory(), new RiskConfig(3, Duration.ofMinutes(2))),
+                        routingEngine,
+                        new PaymentProcessor());
+                AtomicInteger paymentCalls = new AtomicInteger();
+                Transaction transaction = new Transaction(
+                        "TXN-PROVIDER-SUCCEEDED-METHOD-DECLINED",
+                        new BigDecimal("500.00"),
+                        "FNB",
+                        "CUST-RETRY",
+                        Instant.parse("2026-12-03T12:00:00Z"));
+
+                PaymentAttemptResult result = processor.process(
+                        transaction, paymentMethod(paymentCalls, false));
+
+                assertEquals(PaymentAttemptResult.INDETERMINATE, result);
+                assertEquals(1, providerCalls.get());
+                assertEquals(1, paymentCalls.get());
         }
 
         private List<RoutingRule> configuredRules(RoutingConfig config) {
